@@ -813,8 +813,11 @@ impl Conversation {
 
 impl From<wire::Conversation> for Conversation {
     fn from(c: wire::Conversation) -> Self {
+        // Missing ids (spec §7): taken from the nested references.
+        let id = or_nested(c.id, c.group_ref.map(|r| r.conversation_id));
+        let latest_message_id = or_nested(c.latest_message_id, c.latest_ref.map(|r| r.message_id));
         Conversation {
-            id: c.id,
+            id,
             name: c.name,
             preview: c.preview.map(|p| Preview {
                 text: p.text,
@@ -829,7 +832,7 @@ impl From<wire::Conversation> for Conversation {
             status: c.status.into(),
             read_only: c.read_only,
             colour: c.colour,
-            latest_message_id: c.latest_message_id,
+            latest_message_id,
             send_mode: c.send_mode.into(),
             participants: c.participants.into_iter().map(Into::into).collect(),
             other_participant_ids: c.others,
@@ -1124,9 +1127,12 @@ impl Message {
 impl From<wire::Message> for Message {
     fn from(m: wire::Message) -> Self {
         let st = m.status.unwrap_or_default();
+        // Missing ids (spec §7): taken from the nested references.
+        let id = or_nested(m.id, m.message_ref.map(|r| r.message_id));
+        let conversation_id = or_nested(m.conversation_id, m.group_ref.map(|r| r.conversation_id));
         Message {
-            id: m.id,
-            conversation_id: m.conversation_id,
+            id,
+            conversation_id,
             sender_id: m.sender_id,
             timestamp: Timestamp(m.timestamp),
             status: MessageStatus(st.status),
@@ -1141,6 +1147,15 @@ impl From<wire::Message> for Message {
             reply_to: m.reply_to.and_then(|r| non_empty(r.message_id)),
             sender: m.sender.map(Into::into),
         }
+    }
+}
+
+/// `field`, or when empty the id of its nested reference, if any.
+fn or_nested(field: String, nested: Option<String>) -> String {
+    if field.is_empty() {
+        nested.unwrap_or_default()
+    } else {
+        field
     }
 }
 
@@ -1452,6 +1467,47 @@ pub struct SendOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_ids_come_from_nested_references() {
+        let group = |id: &str| {
+            Some(wire::GroupRef {
+                conversation_id: id.into(),
+                ..Default::default()
+            })
+        };
+        let msg_ref = |id: &str| {
+            Some(wire::MessageRef {
+                message_id: id.into(),
+                ..Default::default()
+            })
+        };
+        let c: Conversation = wire::Conversation {
+            group_ref: group("12"),
+            latest_ref: msg_ref("m9"),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!((c.id.as_str(), c.latest_message_id.as_str()), ("12", "m9"));
+        let c: Conversation = wire::Conversation {
+            id: "1".into(),
+            latest_message_id: "m1".into(),
+            group_ref: group("12"),
+            latest_ref: msg_ref("m9"),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!((c.id.as_str(), c.latest_message_id.as_str()), ("1", "m1"));
+        let m: Message = wire::Message {
+            group_ref: group("12"),
+            message_ref: msg_ref("m9"),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!((m.id.as_str(), m.conversation_id.as_str()), ("m9", "12"));
+        let m: Message = wire::Message::default().into();
+        assert_eq!((m.id.as_str(), m.conversation_id.as_str()), ("", ""));
+    }
 
     #[test]
     fn enums_keep_raw_values() {

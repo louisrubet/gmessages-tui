@@ -28,7 +28,7 @@ message! {
         32 => sim: Msg<SimCard>,
         33 => latest: Msg<LatestRef>,
         34 => group_avatar_url: Str,
-        35 => unknown35: Msg<MessageRef>,
+        35 => latest_ref: Msg<MessageRef>,
     }
 
     /// `{1: str}`.

@@ -175,11 +175,29 @@ Then:
 
 - **browser device** ← `devices.self.1`;
 - **phone device** ← the same `Device` with `source_id` converted to **lowercase**;
-- **destination**: among `registrations` with `role` = 1, the one whose matching
-  `RegistrationSeen.seen` is the most recent. Several phones are possible (a working client
-  lets the user try the next one if the chosen phone does not answer). None: the account
-  has no phone usable for pairing. Store its UUID as the **destination id**: from now on the
-  session is a Google account session.
+- **candidate phones**, in this order, each UUID taken once (the first time it appears):
+  1. the `seen` entries whose field 3 is `1` or `4` (Android devices), whose field 8 is
+     present with its field 1 non-zero, and which have a **phone timestamp** (field 8.2) or,
+     failing that, a non-zero field 7 in the `Registration` of the same UUID; their last
+     activity is their field 7;
+  2. then the `registrations` with `role` = 1 whose UUID is in no `seen` entry, last
+     activity unknown.
+
+  A UUID is taken at its first `seen` entry even if that entry does not qualify: it is then
+  not a candidate at all, even with a `role` = 1 registration.
+
+  A phone may appear only in `seen`, with field 3 = 4 and no `role` = 1 registration:
+  looking at `registrations` alone misses it.
+- **destination**: the candidate with the most recent last activity (unknown counts as the
+  oldest). Several phones are possible (a working client lets the user try the next one if
+  the chosen phone does not answer). None: the account has no phone usable for pairing.
+  Store its UUID as the **destination id**: from now on the session is a Google account
+  session. Also store its phone timestamp (field 8.2), if any: it identifies the phone
+  across re-registrations.
+- **pairing again**, with a phone timestamp stored: take the candidate with the same phone
+  timestamp. If none has it, the phone was set up again: take the candidate with the
+  greatest phone timestamp if it is greater than the one stored and the candidate was active
+  in the last 48 hours; otherwise the phone is not found.
 
 ### 2. Listen
 
@@ -237,7 +255,10 @@ Steps:
    | 8 | `bytes` | | [unknown] |
 
    Check: message type 3; `ServerInit` version 1, cipher 100, random of 32 bytes. The server's
-   `x` and `y` may be 33 bytes with a leading zero byte: strip it; then both must be 32 bytes.
+   `x` and `y` are big-endian unsigned integers of varying length: 33 bytes with a leading
+   zero byte (strip it), or **fewer than 32 bytes** when their leading zero bytes are left out
+   (pad them on the left with zero bytes to 32). Longer than 32 bytes once stripped: invalid.
+   Rejecting short coordinates makes about one pairing in 128 fail.
 6. Derive:
    - `z` ← the ECDH shared secret (the 32-byte x-coordinate of the shared point) between the
      ephemeral private key and the server's public key;

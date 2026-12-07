@@ -148,3 +148,7 @@ the specification is silent or ambiguous, the choice made is listed here.
     settings update (action 13) is exposed as `Client::set_web_push`.
 56. Group avatars are fetched with the media header set (no api key, no `x-user-agent`, no
     cookies), capped at 5 MiB.
+57. **Pairing again with a stored phone timestamp** (§4) is not implemented: this crate always
+    pairs from scratch, so the phone timestamp (field 8.2) is not stored in the session.
+58. **Missing ids** (§7) are filled when converting to the public `Conversation` and `Message`
+    types, the path every received conversation and message takes.

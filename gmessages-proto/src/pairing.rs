@@ -247,24 +247,46 @@ pub async fn pair_with_qr(
     Ok(conn.snapshot())
 }
 
-/// Chooses the destination among the account's registrations: role 1, most recently seen
-/// first; returns the `index`-th.
+/// Chooses the destination among the account's phones (spec §4): the `seen` entries of
+/// Android devices (3 = 1 or 4) with field 8.1 set and a phone timestamp (8.2) or, failing
+/// that, field 7 of their registration; then the registrations of role 1 not taken yet. Each
+/// UUID once. Most recently active first (unknown last); returns the `index`-th.
 pub(crate) fn choose_destination(devices: &wire::SignInDevices, index: usize) -> Option<String> {
-    let mut phones: Vec<(i64, &str)> = devices
-        .registrations
-        .iter()
-        .filter(|r| r.role == 1 && !r.id.is_empty())
-        .map(|r| {
-            let seen = devices
-                .seen
+    let mut taken: Vec<&str> = Vec::new();
+    let mut phones: Vec<(Option<i64>, &str)> = Vec::new();
+    for s in &devices.seen {
+        let id = s.id.as_str();
+        if id.is_empty() || taken.contains(&id) {
+            continue;
+        }
+        taken.push(id);
+        if s.role != 1 && s.role != 4 {
+            continue;
+        }
+        let Some(extra) = s.extra.as_ref().filter(|e| e.unknown1 != 0) else {
+            continue;
+        };
+        let registered = || {
+            devices
+                .registrations
                 .iter()
-                .filter(|s| s.id == r.id)
-                .map(|s| s.seen)
-                .max()
-                .unwrap_or(0);
-            (seen, r.id.as_str())
-        })
-        .collect();
+                .find(|r| r.id == s.id)
+                .is_some_and(|r| r.unknown7 != 0)
+        };
+        if extra.unknown2 == 0 && !registered() {
+            continue;
+        }
+        phones.push((Some(s.seen), id));
+    }
+    for r in &devices.registrations {
+        let id = r.id.as_str();
+        if r.role != 1 || id.is_empty() || taken.contains(&id) {
+            continue;
+        }
+        taken.push(id);
+        phones.push((None, id));
+    }
+    // Stable: equal activities keep their order.
     phones.sort_by_key(|p| std::cmp::Reverse(p.0));
     phones.get(index).map(|(_, id)| id.to_string())
 }
@@ -570,24 +592,53 @@ mod tests {
 
     #[test]
     fn destination_choice() {
-        let reg = |id: &str, role| wire::Registration {
+        let reg = |id: &str, role, unknown7| wire::Registration {
             id: id.into(),
             role,
+            unknown7,
             ..Default::default()
         };
-        let seen = |id: &str, t| wire::RegistrationSeen {
+        let seen = |id: &str, role, t, extra: Option<(i32, u64)>| wire::RegistrationSeen {
             id: id.into(),
+            role,
             seen: t,
+            extra: extra.map(|(unknown1, unknown2)| wire::RegistrationSeenExtra {
+                unknown1,
+                unknown2,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let d = wire::SignInDevices {
             this: None,
-            registrations: vec![reg("a", 1), reg("b", 6), reg("c", 1)],
-            seen: vec![seen("a", 10), seen("b", 99), seen("c", 20)],
+            registrations: vec![
+                reg("a", 1, 0),
+                reg("b", 6, 0),
+                reg("c", 1, 5),
+                reg("e", 1, 0),
+                reg("f", 1, 0),
+            ],
+            seen: vec![
+                // Android, timestamp: a phone.
+                seen("a", 1, 10, Some((1, 777))),
+                // A browser.
+                seen("b", 6, 99, Some((1, 1))),
+                // Type 4, no timestamp but its registration's field 7: a phone.
+                seen("c", 4, 20, Some((1, 0))),
+                // Type 4 seen only here: a phone.
+                seen("d", 4, 15, Some((1, 3))),
+                // Field 8.1 unset: not a phone, nor taken from the registrations.
+                seen("e", 1, 50, Some((0, 9))),
+                // Again: ignored.
+                seen("a", 1, 99, Some((1, 777))),
+            ],
         };
-        assert_eq!(choose_destination(&d, 0).as_deref(), Some("c"));
-        assert_eq!(choose_destination(&d, 1).as_deref(), Some("a"));
-        assert_eq!(choose_destination(&d, 2), None);
+        // By activity, then "f", only registered (activity unknown).
+        let order: Vec<_> = (0..5).map(|i| choose_destination(&d, i)).collect();
+        assert_eq!(
+            order,
+            [Some("c"), Some("d"), Some("a"), Some("f"), None].map(|o| o.map(String::from))
+        );
     }
 
     #[test]

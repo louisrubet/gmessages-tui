@@ -4,7 +4,7 @@
 
 | # | Type | Name | Meaning |
 |---|------|------|---------|
-| 1 | `str` | `id` | conversation id (a decimal number as a string) |
+| 1 | `str` | `id` | conversation id (a decimal number as a string); may be missing, see [missing ids](#missing-ids) |
 | 2 | `str` | `name` | display name: the contact's name, the number, or the group name |
 | 4 | `Preview` | `preview` | the latest message, as shown in a list |
 | 5 | `i64` | `last_activity` | µs: timestamp of the latest message |
@@ -14,7 +14,7 @@
 | 12 | `enum ConversationStatus` | `status` | folder or state ([enumerations](#enumerations)) |
 | 13 | `bool` | `read_only` | cannot be answered |
 | 15 | `str` | `colour` | hex colour of the avatar |
-| 17 | `str` | `latest_message_id` | |
+| 17 | `str` | `latest_message_id` | may be missing, see [missing ids](#missing-ids) |
 | 18 | `enum SendMode` | `send_mode` | |
 | 20 | `[Participant]` | `participants` | including us |
 | 21 | `[str]` | `others` | participant ids other than us |
@@ -28,7 +28,7 @@
 | 32 | `SimCard` | `sim` | the SIM this conversation uses ([SIM cards](#sim-cards)) |
 | 33 | `{1: MessageRef, 2: i64 ms}` | | the latest message, another reference |
 | 34 | `str` | `group_avatar_url` | URL of an RCS group's picture ([8](8-media.md#avatars)) |
-| 35 | `MessageRef` | | [unknown] |
+| 35 | `MessageRef` | | the latest message: its field 1 is the latest message id |
 
 `Preview`:
 
@@ -82,11 +82,11 @@ international prefix, 17 number with `+`, 18 invalid (too short), 19 invalid (to
 
 | # | Type | Name | Meaning |
 |---|------|------|---------|
-| 1 | `str` | `id` | message id |
+| 1 | `str` | `id` | message id; may be missing, see [missing ids](#missing-ids) |
 | 3 | `{1: i64}` | `kind` | [unknown] |
 | 4 | `MessageStatusInfo` | `status` | [below](#message-status) |
 | 5 | `i64` | `timestamp` | µs |
-| 7 | `str` | `conversation_id` | |
+| 7 | `str` | `conversation_id` | may be missing, see [missing ids](#missing-ids) |
 | 9 | `str` | `sender_id` | participant id of the sender (ours: `Conversation.outgoing_id`) |
 | 10 | `[MessagePart]` | `parts` | text and media |
 | 11 | `i64` | `transport` | 1 SMS, 2 MMS downloaded, 3 MMS not downloaded, 4 RCS (believed; [unverified]) |
@@ -95,11 +95,27 @@ international prefix, 17 number with `+`, 18 invalid (too short), 19 invalid (to
 | 16 | `i64` | | [unknown] |
 | 19 | `[ReactionGroup]` | `reactions` | [reactions](#reactions) |
 | 21 | `ReplyRef` | `reply_to` | |
-| 23 | `GroupRef` | | |
-| 24 | `MessageRef` | | |
+| 23 | `GroupRef` | | its field 1 is the conversation id |
+| 24 | `MessageRef` | | its field 1 is the message id |
 | 25 | `Participant` | `sender` | sometimes present |
 
 `ReplyRef`: 1 `str` id of the message replied to; 2 `str` conversation id; 3 `{}`.
+
+### Missing ids
+
+The phone may send a conversation or a message without its id fields, the same ids being
+then only in nested references. Wherever conversations and messages are received (pushed
+updates, and the replies listing conversations, getting or creating a conversation, listing
+messages), fill an empty field from its reference before using it:
+
+| Empty field | Taken from |
+|---|---|
+| `Conversation.id` (1) | `Conversation.group_ref` (31), field 1 |
+| `Conversation.latest_message_id` (17) | `Conversation` field 35, field 1 |
+| `Message.id` (1) | `Message` field 24, field 1 |
+| `Message.conversation_id` (7) | `Message` field 23, field 1 |
+
+A field present is kept as it is. Both empty: the id is unknown.
 
 Messages are **upserted**: the phone sends the whole message again on every change (status,
 reactions, media becoming available). Key them by `id`.

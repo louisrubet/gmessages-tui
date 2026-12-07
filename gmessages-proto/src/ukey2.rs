@@ -52,14 +52,23 @@ fn ec_point(pk: &PublicKey) -> wire::Ukey2EcPoint {
     wire::Ukey2EcPoint { x, y }
 }
 
+/// A coordinate as 32 big-endian bytes: a leading zero byte of a 33-byte value stripped, a
+/// shorter value (its leading zero bytes left out) padded on the left (spec §4).
 fn strip(v: &[u8]) -> Result<[u8; 32], PairingError> {
     let v = if v.len() == 33 && v[0] == 0 {
         &v[1..]
     } else {
         v
     };
-    v.try_into()
-        .map_err(|_| PairingError::Handshake(format!("bad coordinate length {}", v.len())))
+    if v.len() > 32 {
+        return Err(PairingError::Handshake(format!(
+            "bad coordinate length {}",
+            v.len()
+        )));
+    }
+    let mut out = [0u8; 32];
+    out[32 - v.len()..].copy_from_slice(v);
+    Ok(out)
 }
 
 impl Ukey2Client {
@@ -241,6 +250,20 @@ mod tests {
             data: vec![],
         });
         assert!(c.handle_server_init(&bad).is_err());
+    }
+
+    #[test]
+    fn coordinates_of_any_length_up_to_32_bytes() {
+        let mut full = [0u8; 32];
+        full[2..].copy_from_slice(&[9; 30]);
+        // As Google sends it: 33 bytes with a zero byte, 32, or leading zeros left out.
+        let mut with_sign = vec![0u8];
+        with_sign.extend_from_slice(&full);
+        assert_eq!(strip(&with_sign).unwrap(), full);
+        assert_eq!(strip(&full).unwrap(), full);
+        assert_eq!(strip(&full[2..]).unwrap(), full);
+        assert!(strip(&[1u8; 33]).is_err());
+        assert!(strip(&[0u8; 34]).is_err());
     }
 
     #[test]
