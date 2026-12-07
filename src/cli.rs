@@ -1,7 +1,7 @@
 //! Command-line options, parsed before touching session state.
 
 pub const USAGE: &str =
-    "gmessages-tui [--manual | --qr] | --unpair | --uninstall | --version | --help";
+    "gmessages-tui [--manual | --qr] | --resync | --unpair | --uninstall | --version | --help";
 
 pub const HELP: &str = "\
 gmessages-tui: Google Messages (RCS and SMS) in the terminal, paired with your Android phone.
@@ -9,6 +9,8 @@ gmessages-tui: Google Messages (RCS and SMS) in the terminal, paired with your A
 Options:
   --manual       pair from a page in your browser (cookies pasted from Google)
   --qr           pair by QR code, scanned from Google Messages, for phones that still offer it
+  --resync       start, fetching again the whole history of every chat from the phone
+                 (messages restored there); the messages stored stay
   --unpair       unpair: your phone forgets this device, the session here is deleted (the
                  messages stored stay); the next start pairs again. Also --reset-login
   --uninstall    unpair, then delete the store key from the keyring, the state and the cache
@@ -21,6 +23,7 @@ pub enum Command {
         qr: bool,
         manual: bool,
     },
+    Resync,
     Unpair,
     Version,
     Uninstall,
@@ -39,6 +42,9 @@ pub fn parse<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Command, &'s
     }
     if args == ["--uninstall"] {
         return Ok(Command::Uninstall);
+    }
+    if args == ["--resync"] {
+        return Ok(Command::Resync);
     }
     // --reset-login: its name up to 1.3.1.
     if args == ["--unpair"] || args == ["--reset-login"] {
@@ -82,6 +88,9 @@ mod tests {
             vec!["--uninstall", "--unpair"],
             vec!["--qr", "--uninstall"],
             vec!["--help", "--qr"],
+            vec!["--resync", "--manual"],
+            vec!["--qr", "--resync"],
+            vec!["--resync", "--unpair"],
         ] {
             assert!(parse(args).is_err());
         }
@@ -91,6 +100,7 @@ mod tests {
     fn existing_commands_still_work() {
         assert_eq!(parse(["--version"]), Ok(Command::Version));
         assert_eq!(parse(["--uninstall"]), Ok(Command::Uninstall));
+        assert_eq!(parse(["--resync"]), Ok(Command::Resync));
         assert_eq!(parse(["--help"]), Ok(Command::Help));
         assert_eq!(parse(["-h"]), Ok(Command::Help));
         assert_eq!(

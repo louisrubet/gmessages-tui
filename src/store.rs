@@ -12,10 +12,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::phone;
 
 /// Version of the schema, in `PRAGMA user_version`.
-const SCHEMA: i64 = 4;
+const SCHEMA: i64 = 5;
 
-/// Messages loaded per conversation at start: the most recent ones.
-const LOADED: i64 = 1000;
+/// Messages loaded per conversation at start: all of them (`LIMIT -1`).
+const LOADED: i64 = -1;
 
 pub struct Store {
     conn: Connection,
@@ -104,7 +104,40 @@ impl Store {
             self.conn
                 .execute_batch("ALTER TABLE conversations ADD COLUMN folder TEXT;")?;
         }
+        if version < 5 {
+            // What the store belongs to: "phone", the phone paired (see `adopt_phone`).
+            self.conn
+                .execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        }
         self.conn.pragma_update(None, "user_version", SCHEMA)
+    }
+
+    /// Makes the store that of `phone` (an id of the phone paired): emptied if it was another
+    /// phone's, whose conversation ids mean other conversations. Says whether it was emptied.
+    /// A store without phone (before 1.4.0) is taken as this one's.
+    pub fn adopt_phone(&self, phone: &str) -> rusqlite::Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let known: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key = 'phone'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if known.as_deref() == Some(phone) {
+            return Ok(false);
+        }
+        let other = known.is_some();
+        if other {
+            tx.execute_batch(
+                "DELETE FROM attachments; DELETE FROM messages; DELETE FROM conversations;",
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('phone', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = ?1",
+            [phone],
+        )?;
+        tx.commit()?;
+        Ok(other)
     }
 
     /// The conversations, the most recent first, with their last messages in send order.
@@ -183,6 +216,34 @@ impl Store {
             )?
             .query_map([], |row| row.get(0))?
             .collect()
+    }
+
+    /// Makes every conversation to be fetched again, its whole history (the messages stored
+    /// stay); forgets what was stored under an empty id (taken for one by versions before
+    /// 1.4.0).
+    pub fn resync(&self) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "DELETE FROM attachments WHERE message IN
+             (SELECT id FROM messages WHERE id = '' OR conversation = '');
+             DELETE FROM messages WHERE id = '' OR conversation = '';
+             DELETE FROM conversations WHERE id = '';
+             UPDATE conversations SET synced = NULL;",
+        )?;
+        tx.commit()
+    }
+
+    /// Whether `conversation` was never fetched (unknown ones neither): its whole history is
+    /// to be fetched.
+    pub fn never_fetched(&self, conversation: &str) -> rusqlite::Result<bool> {
+        self.conn
+            .query_row(
+                "SELECT synced IS NULL FROM conversations WHERE id = ?1",
+                [conversation],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|never| never.unwrap_or(true))
     }
 
     /// The conversations missing from those `listed` by the phone although as recent as
@@ -409,6 +470,41 @@ mod tests {
             "reactions": [{"emoji": "👍", "sender_id": "1", "mine": true}],
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn another_phone_empties_the_store() {
+        let path = temp_path("phone");
+        let store = Store::open(&path, "secret").unwrap();
+        let conversations: Vec<phone::Conversation> = serde_json::from_value(
+            serde_json::json!([{"id": "4", "name": "Ann", "group": false, "timestamp_ms": 1}]),
+        )
+        .unwrap();
+        store.save_conversations(&conversations).unwrap();
+        store.save_messages("4", &[message("m", 1)]).unwrap();
+        store
+            .save_attachments(
+                "m",
+                &[Attachment {
+                    content_type: "image/jpeg".into(),
+                    file_name: None,
+                    width: None,
+                    height: None,
+                    bytes: vec![1],
+                }],
+            )
+            .unwrap();
+        // A store of an earlier version: its phone is the one paired.
+        assert!(!store.adopt_phone("account:a").unwrap());
+        assert!(!store.adopt_phone("account:a").unwrap(), "the same phone");
+        assert_eq!(store.conversations().unwrap().len(), 1);
+        assert!(store.adopt_phone("account:b").unwrap(), "another phone");
+        assert!(store.conversations().unwrap().is_empty());
+        assert!(store.message("m").unwrap().is_none());
+        assert_eq!(store.attachments("m").unwrap(), None);
+        assert!(!store.adopt_phone("account:b").unwrap(), "now its phone");
+        drop(store);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

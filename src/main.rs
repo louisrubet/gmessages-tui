@@ -1,7 +1,7 @@
 //! gmessages-tui: a terminal client for Google Messages, paired with your Android phone
 //! like Google Messages for web.
 //!
-//!   gmessages-tui [--reset-login] [--manual | --qr] | --uninstall | --version | --help
+//!   gmessages-tui [--manual | --qr] | --resync | --unpair | --uninstall | --version | --help
 //!
 //! Not affiliated with Google.
 
@@ -39,8 +39,9 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(10);
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (qr, manual) = match cli::parse(args.iter().map(String::as_str)) {
-        Ok(cli::Command::Run { qr, manual }) => (qr, manual),
+    let (qr, manual, resync) = match cli::parse(args.iter().map(String::as_str)) {
+        Ok(cli::Command::Run { qr, manual }) => (qr, manual, false),
+        Ok(cli::Command::Resync) => (false, !cfg!(feature = "wry-signin"), true),
         Ok(cli::Command::Unpair) => {
             if let Err(e) = unpair() {
                 eprintln!("{NAME}: {e}");
@@ -74,7 +75,7 @@ fn main() {
         }
     };
     let local = tokio::task::LocalSet::new();
-    if let Err(e) = runtime().block_on(local.run_until(run(qr, manual))) {
+    if let Err(e) = runtime().block_on(local.run_until(run(qr, manual, resync))) {
         eprintln!("{NAME}: {e}");
         std::process::exit(1);
     }
@@ -115,6 +116,23 @@ fn unpair() -> std::result::Result<(), Box<dyn Error>> {
         println!("Also remove {NAME} from your phone (Device pairing).");
     }
     println!("Run {NAME} to pair again; the messages stored stay.");
+    Ok(())
+}
+
+/// Removes the store at `path` with its SQLite companions (WAL, shared memory).
+#[cfg(test)]
+fn remove_store(path: &Path) -> std::result::Result<(), Box<dyn Error>> {
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = std::path::PathBuf::from(file);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("cannot remove {}: {e}", file.display()).into());
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -165,8 +183,9 @@ async fn start_pairing(intro: &str, manual: &mut bool) -> std::io::Result<pair::
     Ok(pairing)
 }
 
-/// `qr`: pair by QR code rather than with the Google account, if pairing.
-async fn run(qr: bool, mut manual: bool) -> std::result::Result<(), Box<dyn Error>> {
+/// `qr`: pair by QR code rather than with the Google account, if pairing. `resync`: the
+/// whole history of every conversation fetched again.
+async fn run(qr: bool, mut manual: bool, resync: bool) -> std::result::Result<(), Box<dyn Error>> {
     let mut config = chat_tui::Config::new(NAME)?;
     config.version = VERSION.to_string();
     let state = config.read_marks.parent().ok_or("no state directory")?;
@@ -178,7 +197,10 @@ async fn run(qr: bool, mut manual: bool) -> std::result::Result<(), Box<dyn Erro
         &store_path,
         &key::store_key(&store_path)?,
     )?);
-    let stored = store.conversations()?;
+    if resync {
+        store.resync()?;
+    }
+    let mut stored = store.conversations()?;
     phone::log::init(&state.join("phone.log"));
     let _ = std::fs::remove_file(state.join("gmd.log"));
     let mut phone = phone::Phone::start(&session);
@@ -324,6 +346,13 @@ async fn run(qr: bool, mut manual: bool) -> std::result::Result<(), Box<dyn Erro
             None => return Err("the connection to the phone stopped".into()),
         }
     };
+    // Paired with another phone than the store's: its messages go, the new phone's come.
+    if let Some(phone) = phone::phone_id(&session)
+        && store.adopt_phone(&phone)?
+    {
+        pair::say("Another phone: the messages stored for the previous one are forgotten.");
+        stored.clear();
+    }
     // The last message stored: those received after it, fetched, were missed meanwhile.
     let stopped_ms = stored
         .iter()
@@ -338,6 +367,9 @@ async fn run(qr: bool, mut manual: bool) -> std::result::Result<(), Box<dyn Erro
         read: HashSet::new(),
         looked_up: HashSet::new(),
         fetching: HashSet::new(),
+        fetch_total: 0,
+        fetched_messages: 0,
+        progress: None,
         stopped_ms,
         missed: Vec::new(),
     };
@@ -378,6 +410,11 @@ struct Sync {
     looked_up: HashSet<ChatId>,
     /// The conversations whose messages are being fetched.
     fetching: HashSet<ChatId>,
+    /// How many have been asked for since none was being fetched, the messages they brought,
+    /// and the progress shown.
+    fetch_total: usize,
+    fetched_messages: usize,
+    progress: Option<String>,
     /// When the last message stored was sent, on start (`None`: none was).
     stopped_ms: Option<i64>,
     /// Messages received after it, fetched: notified once every fetch is done.
@@ -424,20 +461,41 @@ impl Sync {
             .into_iter()
             .filter(|c| self.fetching.insert(c.clone()))
             .collect();
-        if !conversations.is_empty() {
-            self.commands.send(phone::Command::Fetch(conversations));
-        }
+        self.fetch_total += conversations.len();
+        fetch(&self.store, &self.commands, conversations);
     }
 
     /// The messages of `conversation` fetched, or not (`error`): once every fetch is done,
     /// those missed, if any.
     fn fetched(&mut self, conversation: &str, error: Option<String>) -> Option<Event> {
         self.fetching.remove(conversation);
+        if self.fetching.is_empty() {
+            self.fetch_total = 0;
+            self.fetched_messages = 0;
+        }
         if let Some(error) = error {
             return Some(Event::Status(format!("Cannot fetch the messages: {error}")));
         }
         (self.fetching.is_empty() && !self.missed.is_empty())
             .then(|| Event::Missed(std::mem::take(&mut self.missed)))
+    }
+
+    /// The progress of the fetches, if it changed since last shown: the conversations fetched
+    /// out of those asked for so far (more come as the phone lists them), and the messages
+    /// they brought; `None` once all are.
+    fn progress(&mut self) -> Option<Event> {
+        let progress = (!self.fetching.is_empty()).then(|| {
+            format!(
+                "syncing {}/{} chats, {} messages",
+                self.fetch_total - self.fetching.len(),
+                self.fetch_total,
+                self.fetched_messages
+            )
+        });
+        (progress != self.progress).then(|| {
+            self.progress = progress.clone();
+            Event::Activity(progress)
+        })
     }
 
     /// A conversation looked up the phone no longer has: forgotten, and hidden.
@@ -682,7 +740,16 @@ fn events(
         let _ = events.unbounded_send(event);
     }
     tokio::task::spawn_local(async move {
-        while let Some(event) = futures::StreamExt::next(&mut lines).await {
+        loop {
+            // Before waiting: what the last event changed in the fetches.
+            if let Some(progress) = sync.progress()
+                && events.unbounded_send(progress).is_err()
+            {
+                return;
+            }
+            let Some(event) = futures::StreamExt::next(&mut lines).await else {
+                break;
+            };
             let event = match event {
                 phone::Event::Ready {
                     conversations,
@@ -838,6 +905,7 @@ fn events(
                     let read = sync.read.contains(&conversation).then(|| Event::Read {
                         chat: conversation.clone(),
                     });
+                    sync.fetched_messages += messages.len();
                     let messages = sync.history(&conversation, messages);
                     let missed = sync.fetched(&conversation, None);
                     let history = Event::History {
@@ -875,6 +943,19 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+/// Asks the phone for the messages of `conversations`: the last ones, or the whole history of
+/// those never fetched.
+fn fetch(store: &store::Store, commands: &phone::Commands, conversations: Vec<ChatId>) {
+    let (all, recent): (Vec<ChatId>, Vec<ChatId>) = conversations
+        .into_iter()
+        .partition(|c| store.never_fetched(c).unwrap_or(false));
+    for (ids, all) in [(all, true), (recent, false)] {
+        if !ids.is_empty() {
+            commands.send(phone::Command::Fetch { ids, all });
+        }
+    }
 }
 
 /// Requests waiting for the phone's answer, by request id.
@@ -1027,7 +1108,7 @@ impl Backend for GMessages {
             let conversation = answer(&started, id, done_rx, sent, ACTION_TIMEOUT).await?;
             store.save_conversations(std::slice::from_ref(&conversation))?;
             if store.changed()?.contains(&conversation.id) {
-                commands.send(phone::Command::Fetch(vec![conversation.id.clone()]));
+                fetch(&store, &commands, vec![conversation.id.clone()]);
             }
             let messages = store.messages(&conversation.id)?;
             Ok(if messages.is_empty() {
@@ -1259,10 +1340,136 @@ mod tests {
             read: HashSet::new(),
             looked_up: HashSet::new(),
             fetching: HashSet::new(),
+            fetch_total: 0,
+            fetched_messages: 0,
+            progress: None,
             stopped_ms: Some(100),
             missed: Vec::new(),
         };
         (sync, path)
+    }
+
+    #[test]
+    fn the_sync_progress_is_shown_until_done() {
+        let (mut sync, path) = sync();
+        let activity = |sync: &mut Sync| match sync.progress() {
+            Some(Event::Activity(a)) => Some(a),
+            _ => None,
+        };
+        assert_eq!(activity(&mut sync), None, "nothing fetched, nothing shown");
+        sync.fetch(vec!["a".into(), "b".into()]);
+        assert_eq!(
+            activity(&mut sync),
+            Some(Some("syncing 0/2 chats, 0 messages".into()))
+        );
+        assert_eq!(activity(&mut sync), None, "unchanged");
+        sync.fetched_messages += 40;
+        sync.fetched("a", None);
+        sync.fetch(vec!["b".into(), "c".into()]);
+        assert_eq!(
+            activity(&mut sync),
+            Some(Some("syncing 1/3 chats, 40 messages".into()))
+        );
+        sync.fetched("b", None);
+        sync.fetched("c", Some("failed".into()));
+        assert_eq!(activity(&mut sync), Some(None), "done: cleared");
+        sync.fetch(vec!["d".into()]);
+        assert_eq!(
+            activity(&mut sync),
+            Some(Some("syncing 0/1 chats, 0 messages".into())),
+            "counted anew"
+        );
+        drop(sync);
+        remove_store(&path).unwrap();
+    }
+
+    #[test]
+    fn a_resync_notifies_only_what_arrived_since_the_last_start() {
+        // "stored" (received at 100) was the last message on the previous start.
+        let (mut sync, path) = sync();
+        sync.fetching.insert("c".to_string());
+        // The whole history again: the stored message, one restored on the phone (older),
+        // one of ours, and one received meanwhile.
+        let history = vec![
+            message("stored", 100, false),
+            message("restored", 50, false),
+            message("mine", 300, true),
+            message("meanwhile", 200, false),
+        ];
+        sync.history("c", history);
+        let fetched = sync.fetched("c", None).map(|e| vec![e]).unwrap_or_default();
+        assert_eq!(missed(&fetched), Some(vec!["meanwhile".to_string()]));
+        drop(sync);
+
+        // An empty store (first start, emptied): nothing to notify.
+        let (mut empty, path2) = super::tests::sync();
+        empty.stopped_ms = None;
+        empty.fetching.insert("c".to_string());
+        empty.history(
+            "c",
+            vec![message("old", 10, false), message("new", 900, false)],
+        );
+        assert!(empty.fetched("c", None).is_none());
+        drop(empty);
+        remove_store(&path).unwrap();
+        remove_store(&path2).unwrap();
+    }
+
+    #[test]
+    fn the_whole_history_is_fetched_once() {
+        let (sync, path) = sync();
+        let (commands, mut sent) = phone::Commands::detached();
+        let mut asked = |ids: &[&str]| {
+            fetch(
+                &sync.store,
+                &commands,
+                ids.iter().map(|id| id.to_string()).collect(),
+            );
+            let mut got = Vec::new();
+            while let Ok(phone::Command::Fetch { ids, all }) = sent.try_recv() {
+                got.push((ids, all));
+            }
+            got
+        };
+        // "c" never fetched, "new" unknown: their whole history.
+        assert_eq!(
+            asked(&["c", "new"]),
+            [(vec!["c".to_string(), "new".to_string()], true)]
+        );
+        sync.store.fetched("c").unwrap();
+        assert_eq!(
+            asked(&["c", "new"]),
+            [
+                (vec!["new".to_string()], true),
+                (vec!["c".to_string()], false)
+            ]
+        );
+        drop(sync);
+        remove_store(&path).unwrap();
+    }
+
+    #[test]
+    fn a_resync_fetches_every_history_again_and_keeps_the_messages() {
+        let (sync, path) = sync();
+        sync.store.fetched("c").unwrap();
+        // Left by versions that took ids missing from Google's answers as empty.
+        let ghost: Vec<phone::Conversation> = serde_json::from_value(
+            serde_json::json!([{"id": "", "name": "?", "group": false, "timestamp_ms": 1}]),
+        )
+        .unwrap();
+        sync.store.save_conversations(&ghost).unwrap();
+        sync.store
+            .save_messages("", &[message("", 50, false)])
+            .unwrap();
+        assert!(!sync.store.never_fetched("c").unwrap());
+        sync.store.resync().unwrap();
+        assert!(sync.store.never_fetched("c").unwrap());
+        let stored = sync.store.conversations().unwrap();
+        assert_eq!(stored.len(), 1, "the conversation with no id is gone");
+        assert_eq!(stored[0].messages.len(), 1, "the messages stay");
+        assert_eq!(sync.store.changed().unwrap(), ["c"]);
+        drop(sync);
+        remove_store(&path).unwrap();
     }
 
     #[test]

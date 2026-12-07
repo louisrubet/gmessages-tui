@@ -121,8 +121,12 @@ pub enum Command {
         cookies: BTreeMap<String, String>,
     },
     PairQr,
-    /// Fetches the last messages of these conversations: a `History` each.
-    Fetch(Vec<String>),
+    /// Fetches the last messages of these conversations: a `History` each. `all`: their
+    /// whole history, page by page (conversations never fetched).
+    Fetch {
+        ids: Vec<String>,
+        all: bool,
+    },
     /// Asks about these conversations, missing from the lists: `Conversation` or `Gone`.
     Lookup(Vec<String>),
     /// Downloads the media of `message` (as stored): `Downloaded`.
@@ -313,8 +317,10 @@ pub struct Latest {
 /// Conversations listed per page, and pages of a folder listed at most.
 const CONVERSATION_COUNT: i64 = 100;
 const FOLDER_PAGES: usize = 50;
-/// Messages fetched per conversation when asked, and conversations fetched at once.
+/// Messages fetched per conversation when asked, per page when fetching a whole history,
+/// and conversations fetched at once.
 const HISTORY_COUNT: i64 = 30;
+const HISTORY_PAGE: i64 = 100;
 const HISTORY_WORKERS: usize = 3;
 /// How long a message sent has to come back from the phone with its id.
 const ECHO_WAIT: Duration = Duration::from_secs(10);
@@ -982,8 +988,8 @@ async fn run_commands(state: Rc<State>, mut commands: UnboundedReceiver<Command>
         match command {
             Command::PairGoogle { cookies } => pair(state, Some(cookies)),
             Command::PairQr => pair(state, None),
-            Command::Fetch(ids) => {
-                tokio::task::spawn_local(fetch(state, ids));
+            Command::Fetch { ids, all } => {
+                tokio::task::spawn_local(fetch(state, ids, all));
             }
             Command::Lookup(ids) => {
                 tokio::task::spawn_local(lookup(state, ids));
@@ -1216,9 +1222,9 @@ async fn lookup(state: Rc<State>, ids: Vec<String>) {
     }
 }
 
-/// Fetches the last messages of the conversations `ids`, in order, a few at a time: one
-/// `History` each (with the error if it failed).
-async fn fetch(state: Rc<State>, ids: Vec<String>) {
+/// Fetches the last messages of the conversations `ids` (`all`: their whole history), in
+/// order, a few at a time: one `History` each (with the error if it failed).
+async fn fetch(state: Rc<State>, ids: Vec<String>, all: bool) {
     let queue = Rc::new(RefCell::new(ids.into_iter()));
     let workers = (0..HISTORY_WORKERS).map(|_| {
         let (state, queue) = (state.clone(), queue.clone());
@@ -1228,19 +1234,20 @@ async fn fetch(state: Rc<State>, ids: Vec<String>) {
                     return;
                 };
                 let listed = match state.client() {
+                    Ok(client) if all => Ok(whole_history(&client, &id).await),
                     Ok(client) => client
                         .list_messages(&id, HISTORY_COUNT, None)
                         .await
+                        .map(|page| page.messages)
                         .map_err(|e| e.to_string()),
                     Err(e) => Err(e),
                 };
-                if let Ok(page) = &listed {
-                    tracing::debug!(conversation = %id, fetched = page.messages.len(), "messages fetched");
+                if let Ok(messages) = &listed {
+                    tracing::debug!(conversation = %id, fetched = messages.len(), all, "messages fetched");
                 }
                 let event = match listed {
-                    Ok(page) => Event::History {
-                        messages: page
-                            .messages
+                    Ok(messages) => Event::History {
+                        messages: messages
                             .iter()
                             .filter_map(|m| state.message(m))
                             .collect(),
@@ -1261,6 +1268,43 @@ async fn fetch(state: Rc<State>, ids: Vec<String>) {
         }
     });
     futures::future::join_all(workers).await;
+}
+
+/// The whole history of `conversation`, page by page, oldest first. A page that fails ends
+/// it: what was fetched so far is kept (the most recent messages), the error logged.
+async fn whole_history(client: &gm::Client, conversation: &str) -> Vec<gm::Message> {
+    let mut pages: Vec<Vec<gm::Message>> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cursor = None;
+    loop {
+        let page = match client
+            .list_messages(conversation, HISTORY_PAGE, cursor.as_ref())
+            .await
+        {
+            Ok(page) => page,
+            Err(e) => {
+                log::warn(&format!(
+                    "cannot fetch older messages of {conversation}: {e}"
+                ));
+                break;
+            }
+        };
+        let new: Vec<gm::Message> = page
+            .messages
+            .into_iter()
+            .filter(|m| seen.insert(m.id.clone()))
+            .collect();
+        // Nothing new: the start of the history, or a cursor that does not move on.
+        if new.is_empty() {
+            break;
+        }
+        pages.push(new);
+        match page.next {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    pages.into_iter().rev().flatten().collect()
 }
 
 /// Sends `text` and `attachments` to `conversation`, from the SIM it uses, and returns the
@@ -1588,6 +1632,19 @@ pub async fn unpair(path: &Path) -> Result<Unpaired, String> {
 
 /// The session kept in `path`; `None` when there is none. A session of gmd, the Go helper
 /// of earlier versions, is converted.
+/// An id of the phone the session at `path` is paired with, if any: its registration
+/// (Google account), else its device (QR code).
+pub fn phone_id(path: &Path) -> Option<String> {
+    let session = load_session(path).ok()??;
+    match session.destination_id {
+        Some(destination) => Some(format!("account:{destination}")),
+        None if !session.phone.source_id.is_empty() => {
+            Some(format!("qr:{}", session.phone.source_id))
+        }
+        None => None,
+    }
+}
+
 fn load_session(path: &Path) -> Result<Option<gm::Session>, String> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,

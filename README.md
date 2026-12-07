@@ -67,6 +67,10 @@ Google Messages has no public API. Like Google Messages for web, gmessages-tui n
 
 `gmessages-tui --unpair` unpairs: Google revokes this device, so your phone no longer lists it (*Device pairing*), and the session here is deleted; the messages stored stay, and the next start pairs again. (`--reset-login`, its name up to 1.3.1, does the same.)
 
+`gmessages-tui --resync` starts by fetching again the whole history of every chat from the phone, for messages restored there: a start only fetches the chats whose last message changed. The messages stored stay.
+
+To start from an empty store (unreadable, its key lost, or to forget messages deleted on the phone meanwhile), quit gmessages-tui and delete `messages.db*` in its state directory (`rm ~/.local/share/gmessages-tui/messages.db*` on Linux): the next start fetches everything from the phone, the pairing stays. Pairing another phone does it by itself, its conversations being others.
+
 `gmessages-tui --manual` pairs from your browser: open the link printed in the terminal, sign in in a Firefox private window, then Developer tools › Network › `config` › *Copy as cURL*, and paste in the terminal or the page. It is also what happens when the sign-in window cannot open (no display), and the way out when Google refuses the window, or shows in it a captcha that cannot be read.
 
 `gmessages-tui --qr` pairs by QR code, for phones that still offer it: scan it with the scanner of Google Messages (*Device pairing* › *QR code scanner*), not with the camera, which only opens a Google help page. No scanner there? Use `--manual`.
