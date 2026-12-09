@@ -25,6 +25,15 @@ Packages for Linux x86-64 are attached to each [release](https://github.com/loui
 | Fedora 45 | `sudo dnf install ./fedora-45-gmessages-tui-1.4.0-1.x86_64.rpm` |
 | Fedora 44, 43 | `sudo dnf install ./fedora-44-gmessages-tui-1.4.0-1.x86_64.rpm` |
 | Arch Linux | `sudo pacman -U archlinux-latest-gmessages-tui-1.4.0-1-x86_64.pkg.tar.zst` |
+| Flatpak (any distro) | `flatpak install --user ./flatpak-gnome-51-gmessages-tui-1.4.0-1.x86_64.flatpak` |
+
+The flatpak runs with `flatpak run io.github.louisrubet.GmessagesTui`; its runtime, GNOME 51, comes from Flathub. Its messages and settings are its own, in `~/.var/app/io.github.louisrubet.GmessagesTui/`: the phone is paired again.
+To remove it all, unpair and delete the store key from the keyring first, then the flatpak with its data:
+
+```shell
+flatpak run io.github.louisrubet.GmessagesTui --uninstall
+flatpak uninstall --user --delete-data io.github.louisrubet.GmessagesTui
+```
 
 Elsewhere, build it with Cargo (below). Packages are made with [multi-distro-packager](https://github.com/louisrubet/multi-distro-packager) from [packaging/](packaging/); [packaging/aur/](packaging/aur/) holds the PKGBUILD for the AUR.
 
