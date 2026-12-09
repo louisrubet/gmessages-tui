@@ -3,7 +3,7 @@
 #
 #   cd packaging && ~/Development/multi-distro-packager/mdpack.py v1.4.0.yaml
 
-distro: [ubuntu:24.04, ubuntu:22.04, fedora:45, fedora:44, fedora:43, archlinux:latest]
+distro: [ubuntu:24.04, ubuntu:22.04, fedora:45, fedora:44, fedora:43, archlinux:latest, flatpak:gnome-51]
 
 app:
   source:
@@ -32,6 +32,10 @@ pkg:
   description: A terminal client for Google Messages, paired with your Android phone like Google Messages for web. Not affiliated with Google.
   maintainer: Louis Rubet <louis@rubet.fr>
   homepage: https://github.com/louisrubet/gmessages-tui
+  # flatpak: the GNOME runtime for the WebKitGTK sign-in window; the keyring and notifications on D-Bus
+  flatpak_id: io.github.louisrubet.GmessagesTui
+  flatpak_permissions: [--share=network, --share=ipc, --socket=wayland, --socket=fallback-x11, --device=dri,
+                        --talk-name=org.freedesktop.secrets, --talk-name=org.freedesktop.Notifications]
   section: net
   deps: ''
   ubuntu_24.04_deps: libssl3t64, libgtk-3-0t64, libwebkit2gtk-4.1-0, libdbus-1-3
