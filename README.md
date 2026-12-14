@@ -20,12 +20,12 @@ Packages for Linux x86-64 are attached to each [release](https://github.com/loui
 
 | Distribution | Install |
 |---|---|
-| Ubuntu 24.04 | `sudo apt install ./ubuntu-24.04-gmessages-tui-1.4.0-1.amd64.deb` |
-| Ubuntu 22.04 | `sudo apt install ./ubuntu-22.04-gmessages-tui-1.4.0-1.amd64.deb` |
-| Fedora 45 | `sudo dnf install ./fedora-45-gmessages-tui-1.4.0-1.x86_64.rpm` |
-| Fedora 44, 43 | `sudo dnf install ./fedora-44-gmessages-tui-1.4.0-1.x86_64.rpm` |
-| Arch Linux | `sudo pacman -U archlinux-latest-gmessages-tui-1.4.0-1-x86_64.pkg.tar.zst` |
-| Flatpak (any distro) | `flatpak install --user ./flatpak-gnome-51-gmessages-tui-1.4.0-1.x86_64.flatpak` |
+| Ubuntu 24.04 | `sudo apt install ./ubuntu-24.04-gmessages-tui-1.4.1-1.amd64.deb` |
+| Ubuntu 22.04 | `sudo apt install ./ubuntu-22.04-gmessages-tui-1.4.1-1.amd64.deb` |
+| Fedora 45 | `sudo dnf install ./fedora-45-gmessages-tui-1.4.1-1.x86_64.rpm` |
+| Fedora 44, 43 | `sudo dnf install ./fedora-44-gmessages-tui-1.4.1-1.x86_64.rpm` |
+| Arch Linux | `sudo pacman -U archlinux-latest-gmessages-tui-1.4.1-1-x86_64.pkg.tar.zst` |
+| Flatpak (any distro) | `flatpak install --user ./flatpak-gnome-51-gmessages-tui-1.4.1-1.x86_64.flatpak` |
 
 The flatpak runs with `flatpak run io.github.louisrubet.GmessagesTui`; its runtime, GNOME 51, comes from Flathub. Its messages and settings are its own, in `~/.var/app/io.github.louisrubet.GmessagesTui/`: the phone is paired again.
 To remove it all, unpair and delete the store key from the keyring first, then the flatpak with its data:
